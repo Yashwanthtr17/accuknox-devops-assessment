@@ -1,0 +1,6 @@
+.tls/
+*.log
+*.kubeconfig
+kubeconfig
+kubeconfig.b64
+.env
