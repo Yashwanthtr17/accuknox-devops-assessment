@@ -1,21 +1,43 @@
 # AccuKnox DevOps Assessment
 
-## PS1: Wisecow on Kubernetes
+## PS1: Wisecow Application
 
-The original [Wisecow application](https://github.com/nyrahul/wisecow) is containerized using Docker and deployed on Kubernetes. NGINX provides HTTPS using a Kubernetes TLS Secret. GitHub Actions builds and pushes the image to GHCR and deploys it on the main branch when CD is configured.
+Containerization and Kubernetes deployment of the
+[Wisecow application](https://github.com/nyrahul/wisecow)
+using Docker, GitHub Actions and TLS.
 
 ### Docker
 
 ```bash
 docker build -t wisecow:local PS1
-docker run --rm -p 127.0.0.1:4499:4499 wisecow:local
+docker run -d --name wisecow -p 127.0.0.1:4499:4499 wisecow:local
 ```
 
-Open http://localhost:4499 in another terminal or browser.
+Access the application at http://localhost:4499.
 
-### Kubernetes and TLS (Minikube)
+### CI/CD
 
-Run these commands from the repository root:
+GitHub Actions automates the following steps:
+
+1. Build and test the Docker image.
+2. Push the image to GitHub Container Registry (GHCR).
+3. Create a Kubernetes cluster using Kind.
+4. Deploy the application using Kubernetes manifests.
+5. Verify the deployment and HTTPS connectivity.
+
+The deployment runs automatically after a successful build on the main branch.
+
+Kind provides a temporary Kubernetes environment for demonstrating automated deployment. The cluster is removed after the workflow completes.
+
+[Successful CI/CD workflow run](https://github.com/Yashwanthtr17/accuknox-devops-assessment/actions/runs/51790945294)
+
+### Kubernetes and TLS
+
+The Kubernetes Deployment runs two replicas of Wisecow with an NGINX sidecar for HTTPS. The Kubernetes Service exposes port 443, and the TLS certificate is stored in a Kubernetes Secret.
+
+A self-signed certificate is generated during the GitHub Actions deployment and used to verify HTTPS connectivity.
+
+### Local Kubernetes Deployment (Optional)
 
 ```bash
 minikube start --driver=docker
@@ -24,53 +46,49 @@ minikube image load wisecow:local
 
 kubectl create namespace wisecow
 mkdir -p .tls
+
 openssl req -x509 -nodes -newkey rsa:2048 -days 90 \
   -keyout .tls/tls.key -out .tls/tls.crt \
-  -subj "/CN=wisecow.local" -addext "subjectAltName=DNS:wisecow.local"
+  -subj "/CN=wisecow.local" \
+  -addext "subjectAltName=DNS:wisecow.local"
+
 kubectl -n wisecow create secret tls wisecow-tls \
   --cert=.tls/tls.crt --key=.tls/tls.key
 
 kubectl apply -f PS1/k8s/
 kubectl -n wisecow rollout status deployment/wisecow
-kubectl -n wisecow get pods,svc
 kubectl -n wisecow port-forward svc/wisecow 8443:443
 ```
 
-From another terminal, verify HTTPS using the certificate:
+Verify HTTPS from another terminal:
 
 ```bash
-curl --cacert .tls/tls.crt --resolve wisecow.local:8443:127.0.0.1 \
+curl --cacert .tls/tls.crt \
+  --resolve wisecow.local:8443:127.0.0.1 \
   https://wisecow.local:8443/
 ```
 
-The Service exposes HTTPS only. NGINX forwards requests to Wisecow inside the same pod. The certificate is self-signed for local testing; use a trusted CA certificate for a public endpoint.
+## PS2: Bash Scripts
 
-### GitHub Actions
+### Objective 1: System Health Monitoring
 
-- Push the repository to GitHub. The workflow builds, smoke-tests and pushes the image with the commit SHA as its tag using `GITHUB_TOKEN`.
-- After the first successful push, make the GHCR package public so Kubernetes can pull it.
-- To enable CD: create the namespace and TLS Secret in the target cluster, add a Base64-encoded, limited-access kubeconfig as the repository secret `KUBECONFIG_BASE64`, and set the repository variable `ENABLE_DEPLOYMENT=true`. Set `KUBECTL_VERSION` if needed to match your cluster.
-- Push to main. The workflow updates the Deployment and checks its rollout.
-
-The runner must be able to reach the Kubernetes API; GitHub-hosted runners cannot access a local-only Minikube cluster. Do not commit kubeconfig, passwords or TLS private keys.
-
-## PS2: Bash scripts
-
-**Objective 1: System health monitoring**
+Monitors CPU usage, memory usage, disk usage and process count.
+Displays alerts when the predefined thresholds are exceeded.
 
 ```bash
 bash PS2/system-health.sh
 ```
 
-Checks CPU, memory, local disk usage and process count. Prints alerts when the configured thresholds are exceeded. Thresholds can be changed at the top of the script.
+### Objective 4: Application Health Checker
 
-**Objective 4: Application health checker**
+Checks HTTP status codes and reports whether the application
+is UP or DOWN.
 
 ```bash
 bash PS2/app-health.sh http://localhost:4499/
 ```
 
-Reports UP for HTTP 2xx and DOWN for other status codes, timeouts or connection failures. For HTTPS with a local certificate, set `CURL_CA_BUNDLE=.tls/tls.crt`.
+## Source
 
-Wisecow source is adapted from nyrahul/wisecow, under Apache License 2.0 (see PS1/LICENSE).
-
+Wisecow is adapted from nyrahul/wisecow under the Apache 2.0
+License. See PS1/LICENSE.
