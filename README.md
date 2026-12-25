@@ -73,3 +73,4 @@ bash PS2/app-health.sh http://localhost:4499/
 Reports UP for HTTP 2xx and DOWN for other status codes, timeouts or connection failures. For HTTPS with a local certificate, set `CURL_CA_BUNDLE=.tls/tls.crt`.
 
 Wisecow source is adapted from nyrahul/wisecow, under Apache License 2.0 (see PS1/LICENSE).
+
