@@ -12,6 +12,7 @@ jobs:
       packages: write
     outputs:
       image: ${{ steps.publish.outputs.image }}
+
     steps:
       - uses: actions/checkout@v4
 
@@ -35,25 +36,63 @@ jobs:
 
   deploy:
     needs: build
-    if: github.ref == 'refs/heads/main' && vars.ENABLE_DEPLOYMENT == 'true'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+
     permissions:
       contents: read
+      packages: read
+
     steps:
       - uses: actions/checkout@v4
-      - uses: azure/setup-kubectl@v4
+
+      - name: Create Kubernetes cluster
+        uses: helm/kind-action@v1
         with:
-          version: ${{ vars.KUBECTL_VERSION || 'latest' }}
+          cluster_name: wisecow
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Deploy to Kubernetes
         env:
-          KUBECONFIG_BASE64: ${{ secrets.KUBECONFIG_BASE64 }}
           IMAGE: ${{ needs.build.outputs.image }}
         run: |
           set -euo pipefail
-          umask 077
-          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
-          trap 'rm -f "$KUBECONFIG"' EXIT
-          echo "$KUBECONFIG_BASE64" | base64 -d > "$KUBECONFIG"
+
+          docker pull "$IMAGE"
+          kind load docker-image "$IMAGE" --name wisecow
+
+          kubectl create namespace wisecow
+
+          mkdir -p .tls
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
+            -keyout .tls/tls.key -out .tls/tls.crt \
+            -subj "/CN=wisecow.local" \
+            -addext "subjectAltName=DNS:wisecow.local"
+
+          kubectl -n wisecow create secret tls wisecow-tls \
+            --cert=.tls/tls.crt --key=.tls/tls.key
+
           kubectl apply -f PS1/k8s/nginx-config.yaml -f PS1/k8s/service.yaml
-          kubectl set image --local -f PS1/k8s/deployment.yaml "wisecow=$IMAGE" -o yaml | kubectl apply -f -
+
+          kubectl set image --local -f PS1/k8s/deployment.yaml \
+            "wisecow=$IMAGE" -o yaml | kubectl apply -f -
+
           kubectl -n wisecow rollout status deployment/wisecow --timeout=180s
+          kubectl -n wisecow get pods,svc
+
+      - name: Verify HTTPS
+        run: |
+          kubectl -n wisecow port-forward svc/wisecow 8443:443 &
+          forward_pid=$!
+          trap 'kill "$forward_pid" 2>/dev/null || true' EXIT
+
+          curl --fail --retry 5 --retry-connrefused --max-time 10 \
+            --cacert .tls/tls.crt \
+            --resolve wisecow.local:8443:127.0.0.1 \
+            https://wisecow.local:8443/
