@@ -1,0 +1,54 @@
+name: Wisecow CI/CD
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and push image
+        id: publish
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$image" PS1
+          docker run -d --name wisecow-test -p 127.0.0.1:4499:4499 "$image"
+          trap 'docker rm -f wisecow-test >/dev/null' EXIT
+          curl --fail --retry 5 --retry-connrefused --max-time 5 http://127.0.0.1:4499/
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && vars.ENABLE_DEPLOYMENT == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: ${{ vars.KUBECTL_VERSION || 'latest' }}
+      - name: Deploy to Kubernetes
+        env:
+          KUBECONFIG_BASE64: ${{ secrets.KUBECONFIG_BASE64 }}
+          IMAGE: ${{ needs.build.outputs.image }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          trap 'rm -f "$KUBECONFIG"' EXIT
+          echo "$KUBECONFIG_BASE64" | base64 -d > "$KUBECONFIG"
+          kubectl apply -f PS1/k8s/nginx-config.yaml -f PS1/k8s/service.yaml
+          kubectl set image --local -f PS1/k8s/deployment.yaml "wisecow=$IMAGE" -o yaml | kubectl apply -f -
+          kubectl -n wisecow rollout status deployment/wisecow --timeout=180s
